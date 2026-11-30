@@ -216,4 +216,4 @@ The other factories (`OpenUrl`, `ShowMessageBox`, `ReloadPage`), `RefreshOperati
 - `/vidyano:exports_downloads` — `RegisterStream`/`OnGetStream` for download actions.
 - `/vidyano:imports` — `RegisterImport`/`OnImport` for upload actions and paste-a-list wizards.
 - `/vidyano:relationship_editors` — the built-in `AddReference`/`Remove` actions.
-- `/vidyano:row_security` — restricting *which records* an action may touch.
+- `/vidyano:row_security` — restricting *which records* an action may touch (on v7 a Row Policy guards the raw `Load` of `SelectedItems`/`Parent` ids; on v6 check them yourself).

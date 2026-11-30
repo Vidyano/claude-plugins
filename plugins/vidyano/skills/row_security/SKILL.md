@@ -1,121 +1,148 @@
 ---
 name: row_security
-description: "Filter which rows a user can see in Vidyano, the framework-general way: append a predicate in the Where(Source<T>, Query?) override, and repeat the check in GetEntity (a user can guess an ObjectId) and in ApplyDataSecurity for value objects; plus owner-scoped/self-service filtering. In CronosCore repos, the dcg plugin's `data_security` skill adds company-hierarchy scoping and `IWithDataSecurity` on top of this. PROACTIVE: invoke when the user restricts which rows/records a user can see, overrides Where/GetEntity for filtering, or implements owner/self-service visibility."
+description: "Decide which rows a User may read and write in Vidyano. On v7, declare a Row Policy in an IRowSecurityProvider (Scope, Policy<TShape,TScope> over a Security Shape, Anchor/AnchorAny, ByRight, Unrestricted, SystemOnly, InsertWhen/WriteWhen/DeleteWhen, Narrow, Named Filters, RowSecurity.Elevate), enable it with services.AddVidyanoRowSecurity<TProvider>(), and prove it with the committed security.md, RolesSummary.Verify and RowSecurityCanary. On v6, hand-write Where(Source<T>, Query?) + GetEntity + ApplyDataSecurity. In CronosCore repos, the dcg plugin's `data_security` skill adds company-hierarchy scoping on top. PROACTIVE: invoke when the user restricts which rows/records a user can see or change, scopes data by owner/company/tenant, overrides Where/GetEntity/ApplyDataSecurity for filtering, adds an entity that needs a row-security declaration, hits a row-security startup failure, or mentions IRowSecurityProvider, Row Policy, Elevate, IDOR or the canary."
 user-invocable: true
 ---
 
-# Row-Level Data Security (general mechanism)
+# Row security
 
-Vidyano's group/right model decides *which entities and actions* a user may touch. It does **not** decide *which rows* a user may see. Row-level security scopes the result of every query — and every direct load — to the subset a user is entitled to. This skill covers the framework-general mechanism; in CronosCore repos, the dcg plugin's `data_security` skill adds company-hierarchy scoping and `IWithDataSecurity` on top of it.
+Vidyano's group/right model decides *which persistent objects and actions* a User may touch. Row security decides *which rows* of them: every Query, every load by ObjectId, every write. On **Vidyano v7** that is one declaration per type, enforced by the framework on every path and failing closed. On **v6** it is three hand-written overrides per entity.
 
-Not for: which *entities and actions* a user may touch at all (the group/right model), the order the hooks fire in (`/vidyano:lifecycle_hooks`), or a per-action record guard (`/vidyano:custom_actions`).
+Not for: which persistent objects and actions a User may touch at all (the group/right model), the order the hooks fire in (`/vidyano:lifecycle_hooks`), or a per-action record guard (`/vidyano:custom_actions`).
 
-## When to use
+Docs: <https://docs.vidyano.com/v7/documentation/row-security> (concepts, recipes, migration, verification, analyzer warnings, startup errors).
 
-The user wants to restrict which records appear in a grid, scope an entity to its owner ("my own rows"), or stop a user loading a record by guessing its id.
+## Which path
 
-## The three read-path hooks
+| App on | Do | Do not |
+|---|---|---|
+| v7 | declare a **Row Policy** (below) | write a security `Where`/`GetEntity`/`ApplyDataSecurity` override: the framework already filters every source after the app's `Where`, guards every load and checks every write |
+| v7, with hand-written filters | migrate: `Audit` mode plus `.ObserveOnly()` beside the old overrides, then `Enforce` and delete them ([migration](https://docs.vidyano.com/v7/documentation/row-security/migration)) | keep both for good |
+| v6 | the hand-written path in `${CLAUDE_PLUGIN_ROOT}/skills/row_security/references/v6_hand_written.md` | |
 
-Every entity is served through a `PersistentObjectActions<TContext, TEntity, TQueryEntity>` class. Three of its virtuals — all declared by Vidyano.RavenDB (the NuGet drops a `PersistentObjectActionsReference.cs` in your `obj/` folder listing every override with its default body) — carry row security:
+A `Where` override still belongs on v7 for what is *not* security (hide archived rows); it is ANDed with the policy and can only narrow.
 
-- **`Where(Source<TQueryEntity> source, Query? query)`** — filters the grid/list query. `Source<T>` wraps the RavenDB queryable; `source.Where(predicate)` adds a **server-side** filter (runs in RavenDB, not in memory). This is where the bulk of filtering happens.
-- **`ApplyDataSecurity(TEntity entity, PersistentObject? obj, Query? query)`** — the per-row check on a loaded entity; return `null` to deny. Its default re-applies your `Where` predicate to that single entity (when the entity and its query type are the same class), and the framework also calls it for value-object rows that `Where` never sees.
-- **`GetEntity(PersistentObject obj)`** — resolves a single record (opening a row, following a reference). The default loads the document and passes it through `ApplyDataSecurity`, so a guessed `ObjectId` comes back `null`.
+## v7: declare a Row Policy
 
-**The golden rule: never rely on the grid filter alone.** A user who guesses an `ObjectId` can request it directly. With the defaults above, a `Where` override on an entity that lists as itself already covers that path; when the entity lists through a separate `V*` query model, the default cannot reuse a predicate written against another shape — override `ApplyDataSecurity` yourself. For the order these hooks fire in, see `/vidyano:lifecycle_hooks`.
-
-## The recipe: compute the allowed set once, inject a predicate
-
-Whatever the scope, the shape is identical — resolve the current principal, compute their allowed key set, append a predicate to the read path, and keep the bypass in one place:
+A [Row Policy](https://docs.vidyano.com/v7/documentation/row-security/concepts#row-policy) is a **Security Shape** (an interface with only the fields the test reads), a **Scope** (what the current User may reach, resolved once per request) and a trivial predicate of one against the other. The complexity lives in the scope resolver, so the predicate stays translatable to the database.
 
 ```csharp
-public partial class OrderActions
+// Security Shapes: implemented by the entity AND by every view/index row type that lists it.
+public interface ICompanyScoped { string Company { get; } }
+public interface IOwned { string Owner { get; } }
+
+// Scopes: plain records.
+public sealed record CompanyScope(bool Unbounded, IReadOnlySet<string> Companies);
+public sealed record OwnerScope(string UserName, bool Manager);
+
+public sealed class AppRowSecurity : IRowSecurityProvider
 {
-    // One central bypass — a role check, never a per-entity special case.
-    private static bool IsPrivileged() => Manager.Current.User!.IsMemberOf(AppRoles.Administrators);
-
-    // The allowed set, resolved from the current principal. Cache it per request if it is expensive.
-    private string[] AllowedCompanyIds() =>
-        Context.Memberships.Where(m => m.User == Manager.Current.User!.Id).Select(m => m.Company).ToArray();
-
-    // 1. The grid. source.Where(...) runs inside RavenDB; In(...) becomes a server-side IN clause.
-    protected override Source<Order> Where(Source<Order> source, Query? query = null)
+    public void Configure(RowSecurityBuilder b)
     {
-        if (IsPrivileged())
-            return source;
+        // Runs elevated, once per request and User: it may load policied rows. Returning null denies.
+        b.Scope(ctx => ctx.User.IsMemberOf(AppRoles.Administrators)
+            ? new CompanyScope(true, new HashSet<string>())
+            : new CompanyScope(false, CompanyMemberships.For(ctx.User.Name)));
+        b.Scope(ctx => new OwnerScope(ctx.User.Name, ctx.User.IsMemberOf(AppRoles.Managers)));
 
-        var allowed = AllowedCompanyIds();
-        return source.Where(it => it.Company.In(allowed));
+        b.Policy<ICompanyScoped, CompanyScope>("CompanyScoped",
+                (x, s) => s.Unbounded || s.Companies.Contains(x.Company))
+            .DeleteWhen((x, s) => s.Unbounded);                      // read/write by company, delete by admins only
+
+        b.Policy<IOwned, OwnerScope>("OwnRows", (x, s) => s.Manager || x.Owner == s.UserName);
+
+        b.Anchor<OrderLine, Order>(l => l.OrderId);                  // a child row follows its parent's visibility
+        b.Narrow<Comment, OwnerScope>("PublicComments", (c, s) => s.Manager || !c.Private); // value object of Order
+
+        b.Unrestricted<Country>("reference data");                   // or [Unrestricted("reference data")]
+        b.ByRight<AuditEntry>("rights-only: visible with Read on AuditEntry");
+        b.SystemOnly<SyncState>("written by the sync job only");
     }
-
-    // 2. A direct load — a guessed ObjectId, a followed reference. The base already runs
-    //    ApplyDataSecurity; override only to make the denial loud instead of a silent null.
-    public override Order? GetEntity(PersistentObject obj)
-        => base.GetEntity(obj) ?? throw new UnableToLoadEntityException(obj);
-
-    // 3. The per-row check itself — also what the framework calls for rows Where never sees
-    //    (value objects inside a parent document). Return null to deny.
-    public override Order? ApplyDataSecurity(Order entity, PersistentObject? obj = null, Query? query = null)
-        => IsPrivileged() || AllowedCompanyIds().Contains(entity.Company) ? entity : null;
 }
 ```
-
-For an entity that *is* the scoping key rather than *referencing* it, the predicate becomes `it.Id.In(allowed)`.
-
-## Owner-scoped / self-service filtering
-
-When an entity belongs to a single user — timesheets, personal tickets, a self-service portal — the allowed set collapses to one key and the recipe is unchanged: the predicate is `it.Owner == me`, where `me` is whatever the owner field stores (the user id, the login, a mapped person id, or the audit `CreatedBy`), and the bypass is a management/auditor role. Compare the owner *field* rather than the `ObjectId` — document ids carry a `collection/` prefix, so an `ObjectId.StartsWith(me)` check is fragile and only happens to work when the id embeds the owner key. This is the most common place an Insecure-Direct-Object-Reference slips in, so keep step 2 (throw, don't return `null`) on a denied direct load.
-
-## Per-row read-only and delete gating
-
-Visibility is only half the story — a user may see a row but not edit or delete it. Gate these in the lifecycle hooks, not in `Where`, reusing the same bypass:
 
 ```csharp
-public override void OnLoad(PersistentObject obj, PersistentObject? parent)
-{
-    base.OnLoad(obj, parent);
-    if (!IsPrivileged())
-        obj.IsReadOnly = true;               // visible, not editable
-}
-
-protected override void MarkForDeletion(Order entity)
-{
-    if (!IsPrivileged())
-        throw new SaveFailedException();      // block delete server-side, wherever the delete came from
-    base.MarkForDeletion(entity);
-}
+services.AddVidyanoRowSecurity<AppRowSecurity>();                                    // Enforce by default
+services.AddVidyanoRowSecurity<AppRowSecurity>(o => o.Mode = RowSecurityMode.Audit); // adopting type by type
+builder.WithRowSecurity<AppRowSecurity>();                                           // AddVidyanoMinimal
 ```
 
-## Push the join into RavenDB
+`Order : ICompanyScoped`, `VOrder : ICompanyScoped` (a `V*` / `[FromIndex]` row must expose the shape field, on RavenDB as a stored index field), `Ticket : IOwned`. Every policy whose shape a type implements applies (AND). `Contains` on a scope collection becomes an `IN` (RavenDB `In`, SQL `IN`).
 
-When the allowed set is large or shared across many rows, do not load-then-filter in memory. Either store an allow-list on each indexed row (predicate `row.AllowFor.Any(x => x.In(mine))`) or build a reduce index of allowed keys per user and join against it. The join that answers "may this user see this row?" should happen **inside RavenDB**. Project the security fields when you build the `*_Overview` index.
+### Every type gets exactly one declaration
 
-## Three rules for every approach
+Enforce mode fails startup, naming every offender, when a row type (context element, EF entity, index result, `Custom.*` result) has none or two. Pick:
 
-1. **Filter every read path** — `Where`, `GetEntity`, and any direct `OnLoad`. The grid filter alone is not a security boundary.
-2. **Put the bypass decision in one place** — a single role guard, never scattered per entity.
-3. **Push the join into RavenDB** — project security fields onto the index and filter there.
+| Declaration | When | Concept |
+|---|---|---|
+| `Policy<TShape, TScope>` (shape on the type) | rows differ per User | [Row Policy](https://docs.vidyano.com/v7/documentation/row-security/concepts#row-policy) |
+| `Anchor<TRow, TSource>(r => r.SourceId)` / `AnchorAny<TRow>(reason, a => a.On<A>(..).On<B>(..))` | a child, view or combined-key row is visible when the row it points at is (anchors AND; `AnchorAny` ORs) | [Anchor and AnchorAny](https://docs.vidyano.com/v7/documentation/row-security/concepts#anchor-and-anchorany) |
+| `ByRight<T>(reason)` | no row test; the `Read` right on the persistent object of that name decides | [ByRight](https://docs.vidyano.com/v7/documentation/row-security/concepts#byright) |
+| `Unrestricted<T>(reason)` | the same rows for everyone (reference data) | [Unrestricted](https://docs.vidyano.com/v7/documentation/row-security/concepts#unrestricted) |
+| `SystemOnly<T>(reason)` | never a User; jobs and resolvers inside `Elevate` | [SystemOnly](https://docs.vidyano.com/v7/documentation/row-security/concepts#systemonly) |
 
-Row-level security is the layer most likely to fail silently. Pair it with the group/right model (which gates entities/actions) for defense in depth.
+Value objects inherit their owner's declaration; `Narrow<TValueObject, TScope>` adds a predicate wherever the framework hands the value object out ([Narrow](https://docs.vidyano.com/v7/documentation/row-security/concepts#narrow)). Reasons and names are constant strings (VIDYANO5190 / CA1857 otherwise).
 
-## Checklist
+### The rest of the builder
 
-- [ ] `Where` appends a server-side predicate (`source.Where(...)`, `In(...)`).
-- [ ] Direct loads covered: the default `GetEntity` → `ApplyDataSecurity` chain when the entity lists as itself, your own `ApplyDataSecurity` when it lists through a `V*`; throw, don't return null.
-- [ ] Value objects checked in `ApplyDataSecurity`.
-- [ ] Edit/delete gated in `OnLoad`/`MarkForDeletion(TEntity)` if needed.
-- [ ] One central bypass guard; security fields projected onto the index for server-side filtering.
+- **Write Predicates**: `.InsertWhen` (new row), `.WriteWhen` (update: row as loaded *and* as saved, so a row cannot be moved out of scope), `.DeleteWhen`. Each defaults to the read predicate; evaluated in memory ([Write Predicates](https://docs.vidyano.com/v7/documentation/row-security/concepts#write-predicates)).
+- **Elevation**: `using (RowSecurity.Elevate("monthly settlement across all companies")) { ... }`. Code without a User (jobs, subscriptions, migrations) sees no policied rows unless it elevates. Every call site is listed in `security.md` ([Elevation](https://docs.vidyano.com/v7/documentation/row-security/concepts#elevation)).
+- **Views**: a view/index row reading a source with another policy needs `Anchor` or `Denormalises<TView, TSource>(reason)`; what a view reads is derived from the index definition or the SQL catalog at startup ([Views and Denormalises](https://docs.vidyano.com/v7/documentation/row-security/concepts#views-and-denormalises)).
+- **Relations**: `References<TRow, TTarget>(r => r.TargetIds)`: an id written on insert/update must be a row the User can see ([Relations](https://docs.vidyano.com/v7/documentation/row-security/concepts#relations)).
+- **Policy branches**: `.Branch("Supplier", (x, s) => ...).ForQueries("Orders_Supplier")` (`.ForLoads()` for loads by ObjectId) when one type has several audiences ([Policy branches](https://docs.vidyano.com/v7/documentation/row-security/concepts#policy-branches)).
+- **Residual predicates**: `.Residual((x, s) => ...)` for a test the database cannot run, plus `b.AcceptsResidual("QueryName", reason)` for each Query whose rows need it (also a RavenDB Query over an anchored type). Prefer moving the logic into the scope resolver ([Residual predicates](https://docs.vidyano.com/v7/documentation/row-security/concepts#residual-predicates)).
+- **Named Filters**: a `UserRight.Filter` in `security.json` is enforced on Query and Read. Register it in an `INamedFilterProvider`; `registry.Register<TShape, TScope>("MyCompanies", (x, s) => s.Companies.Contains(x.Company))` reads the same Scope ([Named Filters](https://docs.vidyano.com/v7/documentation/row-security/concepts#named-filters)).
+- **Observe-only**: `.ObserveOnly()` adds no filter and records what the policy would hide, to run beside an existing hand-written check ([Observe-only](https://docs.vidyano.com/v7/documentation/row-security/concepts#observe-only)).
 
-## Verify
+Recipes (owner only, company hierarchy, website-dependent scope, User Rights only, child rows, views): <https://docs.vidyano.com/v7/documentation/row-security/recipes>.
 
-1. Build; sign in as a scoped user: the grid shows only rows whose scoping field is in that user's allowed set, while RavenDB Studio shows rows outside it exist.
-2. Copy the URL of an out-of-scope record as an administrator and open it as the scoped user: the unable-to-load error appears, not the record.
-3. Sign in as the bypass role: every row lists and every record opens.
-4. Value objects: open a parent whose embedded rows span scopes; only the permitted rows render in the detail grid.
-5. With gating on: an in-scope, non-privileged user sees the record read-only, and a delete attempt fails server-side with the document still in Studio.
+### What the framework does for you
+
+- A load by ObjectId of a hidden row answers exactly like a missing one; a reference to a hidden row shows its key only.
+- RavenDB: every load, include, query and stream is guarded; patches, by-query operations, bulk insert and raw puts are refused outside `Elevate`. EF Core: a `RowPolicy` query filter, a materialisation guard, and `ExecuteUpdate`/`ExecuteDelete`/`ExecuteSql*` refused outside `Elevate`.
+- A failed check reaches `Advanced.OnSecurityViolation` for logging or alerting.
+
+So a raw `Session.Load` in a custom action is guarded, and a hand-written `GetEntity` check is redundant. The analyzers VIDYANO5191 (raw load of a client-supplied id), VIDYANO5192 (raw SQL or stream outside `Elevate`) and VIDYANO5193 (`GetEntity` override without an anchor) point at code worth a second look ([analyzer warnings](https://docs.vidyano.com/v7/documentation/row-security/analyzer-warnings)).
+
+## v7: prove it holds
+
+1. **Commit `security.md`.** With row security on, development writes it under `App_Data` as a `security/` folder (`index.md`, one file per policy, `unrestricted.md`). Every declaration, write predicate, anchor, branch and elevation shows up as a diff ([security.md](https://docs.vidyano.com/v7/documentation/row-security/verification#securitymd)).
+2. **Verify it in a test** on the started application: `RolesSummary.Verify(Path.Combine(appData, "security.md"))` fails when the committed files are stale.
+3. **Ratchet while in Audit mode**: `Assert.True(RowSecurity.UndeclaredTypes.Count <= 42)`, lowered by hand as types get declared; switch to `Enforce` at zero ([the ratchet](https://docs.vidyano.com/v7/documentation/row-security/verification#the-ratchet)).
+4. **Run the canary**: `RowSecurityCanary` sends a hidden row's id through load, Query, `SelectedItems`, lookups, detail queries, instant search and Custom Action parents, and checks each answers like a missing id while an in-scope row stays visible ([the canary test](https://docs.vidyano.com/v7/documentation/row-security/verification#the-canary-test)):
+
+```csharp
+// scoped: a seeded test User whose Scope excludes at least one row; privileged: one that sees it.
+// Each is a RowSecurityCanaryHttpClient over the app's endpoints, signed in as that seeded User.
+var report = await new RowSecurityCanary(scoped, privileged).RunAsync();
+report.ThrowIfFailed();
+```
+
+`WithRows<T>(hiddenId, visibleId)` pins the rows; `SkipAction(name, reason)` opts an action out.
+
+A startup failure names the types and what is missing: [startup errors](https://docs.vidyano.com/v7/documentation/row-security/startup-errors).
+
+## Checklist (v7)
+
+- [ ] One `IRowSecurityProvider`, registered with `AddVidyanoRowSecurity<T>()`.
+- [ ] Each scope resolver returns `null` (deny) when the User has no scope; privileged roles widen the Scope, never a bypass in code.
+- [ ] Shape implemented by the entity and its `V*`/index rows; child and view rows anchored, or `Denormalises` declared.
+- [ ] Every other type declared `Unrestricted`/`ByRight`/`SystemOnly` with a real reason; no undeclared types (or a ratchet in Audit mode).
+- [ ] Write predicates where write differs from read; `References` for ids the client can write.
+- [ ] Jobs and system code wrapped in `RowSecurity.Elevate("reason")`.
+- [ ] No security `Where`/`GetEntity`/`ApplyDataSecurity` overrides left after migrating.
+- [ ] `security/` committed; `RolesSummary.Verify` and the canary in the test suite.
+
+## Verify (manual)
+
+1. Start in `Enforce`: the app starts (no undeclared type).
+2. As a scoped User: the grid lists only in-scope rows; pasting the URL of an out-of-scope row answers like a missing record.
+3. As a privileged User: every row lists and opens.
+4. Saving a row with its scoping field changed to an out-of-scope value is refused.
 
 ## Related skills
 
-- `/vidyano:lifecycle_hooks` — the order and firing of `Where`/`GetEntity`/`OnLoad`/`MarkForDeletion`.
-- `/vidyano:custom_actions` — gating *which records* an action may touch.
-- In CronosCore repos, the dcg plugin's `data_security` skill adds company-hierarchy scoping and `IWithDataSecurity` on top of this mechanism.
+- `/vidyano:lifecycle_hooks`: the order of `Where`/`GetEntity`/`OnLoad`/`MarkForDeletion`, and per-row read-only UI hints.
+- `/vidyano:custom_actions`: action rights; on v7 a raw load in `Execute` is guarded by the policy.
+- `/vidyano:query_models`: `V*` rows must carry the Security Shape fields.
+- In CronosCore repos, the dcg plugin's `data_security` skill adds company-hierarchy scoping (a Scope over the company tree on v7, `IWithDataSecurity` on v6).

@@ -36,7 +36,7 @@ Usage patterns and recipes for the [Vidyano](https://www.vidyano.com) applicatio
 | `/vidyano:map_reduce_indexes` | Hand-written aggregating indexes: map/reduce + multi-map, `OutputReduceToCollection` |
 | `/vidyano:query_models` | Denormalized `V*` read models over indexes (`[FromIndex]`) with reroute-to-editable |
 | `/vidyano:relationship_editors` | Built-in `AddReference`/`Remove` query actions + `OnAddReference`/`OnRemoveReference` hooks |
-| `/vidyano:row_security` | Framework-general row filtering (`Where`/`GetEntity`/`ApplyDataSecurity`); owner/self-service scoping |
+| `/vidyano:row_security` | Row security: v7 Row Policies (`IRowSecurityProvider`, `AddVidyanoRowSecurity`, `security.md`, canary); v6 `Where`/`GetEntity`/`ApplyDataSecurity` |
 | `/vidyano:sequential_numbering` | Gapless, concurrency-safe human-facing numbers (optimistic-concurrency sequence document) |
 | `/vidyano:web_components` | **(frontend, start here)** Router over the 13 extension points + the `vi-*` built-in catalog and build pipeline |
 | `/vidyano:wizards` | Transient-PO modal dialogs to gather input/selection before an action (`RetryAction`, bulk-assign) |

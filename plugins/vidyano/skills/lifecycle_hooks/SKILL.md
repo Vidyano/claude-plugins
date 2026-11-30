@@ -233,7 +233,7 @@ public partial class DefaultPersistentObjectActions<TContext, TEntity, TQueryEnt
 }
 ```
 
-Per-entity classes then stay thin. The same shape carries the other cross-cutting hooks — `Where`/`ApplyDataSecurity` for row scoping (`/vidyano:row_security`) and `AddToContext` for id assignment. In CronosCore repos the module base additionally wires company-hierarchy data security and natural ids (the dcg plugin's `data_security` and `natural_ids` skills).
+Per-entity classes then stay thin. The same shape carries the other cross-cutting hooks — row scoping (`/vidyano:row_security`: a Row Policy on v7, `Where`/`ApplyDataSecurity` overrides on v6) and `AddToContext` for id assignment. In CronosCore repos the module base additionally wires company-hierarchy data security and natural ids (the dcg plugin's `data_security` and `natural_ids` skills).
 
 ## Value-object children
 
@@ -261,4 +261,4 @@ Nested collections (invoice lines) are value objects stored inside the root docu
 - `/vidyano:exports_downloads` — `OnGetStream` for delivering a file.
 - `/vidyano:file_storage` — storing an uploaded file as an attachment in `OnSave`, removing it in `OnDelete`.
 - `/vidyano:imports` — `OnImport`, `SaveNew`, paste-a-list wizards.
-- `/vidyano:row_security` — `Where`/`GetEntity` row-level scoping (the basis for the shared base's filtering).
+- `/vidyano:row_security` — row scoping: a Row Policy on v7, `Where`/`GetEntity` overrides on v6 (the basis for the shared base's filtering).
