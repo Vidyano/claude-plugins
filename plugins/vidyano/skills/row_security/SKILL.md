@@ -80,13 +80,14 @@ Enforce mode fails startup, naming every offender, when a row type (context elem
 | `ByRight<T>(reason)` | no row test; the `Read` right on the persistent object of that name decides | [ByRight](https://docs.vidyano.com/v7/documentation/row-security/concepts#byright) |
 | `Unrestricted<T>(reason)` | the same rows for everyone (reference data) | [Unrestricted](https://docs.vidyano.com/v7/documentation/row-security/concepts#unrestricted) |
 | `SystemOnly<T>(reason)` | never a User; jobs and resolvers inside `Elevate` | [SystemOnly](https://docs.vidyano.com/v7/documentation/row-security/concepts#systemonly) |
+| `InsertOnly<T>(reason)` | SystemOnly, but any request may insert: a queue a User's save fills (a document to convert, a mail to send) and a job works off inside `Elevate`. A SystemOnly type refuses that insert at run time | [InsertOnly](https://docs.vidyano.com/v7/documentation/row-security/concepts#insertonly) |
 
 Value objects inherit their owner's declaration; `Narrow<TValueObject, TScope>` adds a predicate wherever the framework hands the value object out ([Narrow](https://docs.vidyano.com/v7/documentation/row-security/concepts#narrow)). Reasons and names are constant strings (VIDYANO5190 / CA1857 otherwise).
 
 ### The rest of the builder
 
 - **Write Predicates**: `.InsertWhen` (new row), `.WriteWhen` (update: row as loaded *and* as saved, so a row cannot be moved out of scope), `.DeleteWhen`. Each defaults to the read predicate; evaluated in memory ([Write Predicates](https://docs.vidyano.com/v7/documentation/row-security/concepts#write-predicates)).
-- **Elevation**: `using (RowSecurity.Elevate("monthly settlement across all companies")) { ... }`. Code without a User (jobs, subscriptions, migrations) sees no policied rows unless it elevates. Every call site is listed in `security.md` ([Elevation](https://docs.vidyano.com/v7/documentation/row-security/concepts#elevation)).
+- **Elevation**: `using (RowSecurity.Elevate("monthly settlement across all companies")) { ... }`. Code without a User (jobs, subscriptions, migrations, test seeds) has no Scope: it reads no policied rows (silently: a Raven.Migrations `Up()` "succeeds" doing nothing, see `/vidyano:data_migrations`) and every write is refused, even `InsertWhen(true)`, unless it elevates. Every call site is listed in `security.md` ([Elevation](https://docs.vidyano.com/v7/documentation/row-security/concepts#elevation)).
 - **Views**: a view/index row reading a source with another policy needs `Anchor` or `Denormalises<TView, TSource>(reason)`; what a view reads is derived from the index definition or the SQL catalog at startup ([Views and Denormalises](https://docs.vidyano.com/v7/documentation/row-security/concepts#views-and-denormalises)).
 - **Relations**: `References<TRow, TTarget>(r => r.TargetIds)`: an id written on insert/update must be a row the User can see ([Relations](https://docs.vidyano.com/v7/documentation/row-security/concepts#relations)).
 - **Policy branches**: `.Branch("Supplier", (x, s) => ...).ForQueries("Orders_Supplier")` (`.ForLoads()` for loads by ObjectId) when one type has several audiences ([Policy branches](https://docs.vidyano.com/v7/documentation/row-security/concepts#policy-branches)).
@@ -106,10 +107,11 @@ So a raw `Session.Load` in a custom action is guarded, and a hand-written `GetEn
 
 ## v7: prove it holds
 
-1. **Commit `security.md`.** With row security on, development writes it under `App_Data` as a `security/` folder (`index.md`, one file per policy, `unrestricted.md`). Every declaration, write predicate, anchor, branch and elevation shows up as a diff ([security.md](https://docs.vidyano.com/v7/documentation/row-security/verification#securitymd)).
-2. **Verify it in a test** on the started application: `RolesSummary.Verify(Path.Combine(appData, "security.md"))` fails when the committed files are stale.
-3. **Ratchet while in Audit mode**: `Assert.True(RowSecurity.UndeclaredTypes.Count <= 42)`, lowered by hand as types get declared; switch to `Enforce` at zero ([the ratchet](https://docs.vidyano.com/v7/documentation/row-security/verification#the-ratchet)).
-4. **Run the canary**: `RowSecurityCanary` sends a hidden row's id through load, Query, `SelectedItems`, lookups, detail queries, instant search and Custom Action parents, and checks each answers like a missing id while an in-scope row stays visible ([the canary test](https://docs.vidyano.com/v7/documentation/row-security/verification#the-canary-test)):
+1. **Commit `security.md`.** With row security on, development writes it under `App_Data` as a `security/` folder (`index.md`, one file per policy, `unrestricted.md`); `Vidyano:RolesSummaryFileName` defaults to `security.md` then (Vidyano 7.0.20261201.6908 and older: set it). Every declaration, write predicate, anchor, branch and elevation shows up as a diff, and so do rights granted to a single User such as a website's DefaultUser (the public surface) ([security.md](https://docs.vidyano.com/v7/documentation/row-security/verification#securitymd)).
+2. **Verify it in a test** on the started application: `RolesSummary.Verify(Path.Combine(appData, "security.md"))` fails when the committed files are stale; `RolesSummary.Regenerate(path)` rewrites them (a "fix it" switch on the same test).
+3. **Seed test data inside `Elevate`**: a fixture writing through `DocumentStore.OpenSession()` / a DbContext has no User and is refused otherwise ([seeding test data](https://docs.vidyano.com/v7/documentation/row-security/verification#seeding-test-data)).
+4. **Ratchet while in Audit mode**: `Assert.True(RowSecurity.UndeclaredTypes.Count <= 42)`, lowered by hand as types get declared; switch to `Enforce` at zero ([the ratchet](https://docs.vidyano.com/v7/documentation/row-security/verification#the-ratchet)).
+5. **Run the canary**: `RowSecurityCanary` sends a hidden row's id through load, Query, `SelectedItems`, lookups, detail queries, instant search and Custom Action parents, and checks each answers like a missing id while an in-scope row stays visible ([the canary test](https://docs.vidyano.com/v7/documentation/row-security/verification#the-canary-test)):
 
 ```csharp
 // scoped: a seeded test User whose Scope excludes at least one row; privileged: one that sees it.
@@ -129,7 +131,8 @@ A startup failure names the types and what is missing: [startup errors](https://
 - [ ] Shape implemented by the entity and its `V*`/index rows; child and view rows anchored, or `Denormalises` declared.
 - [ ] Every other type declared `Unrestricted`/`ByRight`/`SystemOnly` with a real reason; no undeclared types (or a ratchet in Audit mode).
 - [ ] Write predicates where write differs from read; `References` for ids the client can write.
-- [ ] Jobs and system code wrapped in `RowSecurity.Elevate("reason")`.
+- [ ] Jobs, migrations, test seeds and system code wrapped in `RowSecurity.Elevate("reason")`.
+- [ ] Bookkeeping a User's save queues (temporary documents, outbox rows) declared `InsertOnly`, not `SystemOnly`.
 - [ ] No security `Where`/`GetEntity`/`ApplyDataSecurity` overrides left after migrating.
 - [ ] `security/` committed; `RolesSummary.Verify` and the canary in the test suite.
 

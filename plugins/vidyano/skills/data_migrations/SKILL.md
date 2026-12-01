@@ -71,6 +71,23 @@ public class M_202406091430_SeedOrderStatuses : Migration
 
 `DocumentStore` is available on the base class — no injection. Name the file and class with the version and a short description (`M_202406091430_SeedOrderStatuses`) so the migration list reads like a changelog.
 
+## Row security (Vidyano v7)
+
+With `AddVidyanoRowSecurity` on, a migration runs without a **User**, so it has no Scope: **every read of a policied type returns no rows and every write is refused, unless the migration elevates**. The read side is silent: a `session.Query<T>()` loop finds nothing, the migration "succeeds", and the runner records it as done (the first such read per Scope only logs a trace warning). Wrap the whole `Up()`:
+
+```csharp
+public override void Up()
+{
+    using var elevation = RowSecurity.Elevate("migration: seed order statuses");
+    using var session = DocumentStore.OpenSession();
+    // ...
+}
+```
+
+- `PatchByQueryOperation`, `DeleteByQueryOperation` and bulk insert are refused outside `Elevate`, so those fail loudly instead.
+- The reason must be a constant; `Vidyano.SourceGenerators` lists the call site in `security.md` (or declare it with `b.Elevation<M_202406091430_SeedOrderStatuses>("reason")`).
+- See `/vidyano:row_security` and [Elevation](https://docs.vidyano.com/v7/documentation/row-security/concepts#elevation).
+
 ## Per-document work: seed and cleanup via a session
 
 The most common shape opens a session, stores or deletes documents, and saves. **Guard seeds with an existence check** so re-running against a database that already has the data is a no-op — migrations should be safe to reason about even though the runner won't repeat them:
@@ -214,6 +231,7 @@ public class M_202406091500_BackfillOrderRegion : Migration
 - [ ] Bulk field work (backfill, normalize, recompute) → `PatchByQueryOperation` with an RQL `update {}` block + `.WaitForCompletion()`; backfill filter uses `where not exists(field)`.
 - [ ] Purge → `DeleteByQueryOperation` (+ `.WaitForCompletion()`) or `session.Delete(id)` for known ids.
 - [ ] `Down()` only for risky migrations, and it too uses `PatchByQueryOperation` — never a session-query loop.
+- [ ] With row security (v7): `Up()`/`Down()` run inside `RowSecurity.Elevate("migration: ...")`, or they read 0 rows and silently do nothing.
 
 ## Verify
 
