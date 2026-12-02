@@ -44,6 +44,7 @@ public sealed class AppRowSecurity : IRowSecurityProvider
             ? new CompanyScope(true, new HashSet<string>())
             : new CompanyScope(false, CompanyMemberships.For(ctx.User.Name)));
         b.Scope(ctx => new OwnerScope(ctx.User.Name, ctx.User.IsMemberOf(AppRoles.Managers)));
+        // Services: ctx.Services.GetRequiredService<ITenantDirectory>() (request, User session, or a scope disposed after).
 
         b.Policy<ICompanyScoped, CompanyScope>("CompanyScoped",
                 (x, s) => s.Unbounded || s.Companies.Contains(x.Company))
@@ -87,7 +88,11 @@ Value objects inherit their owner's declaration; `Narrow<TValueObject, TScope>` 
 ### The rest of the builder
 
 - **Write Predicates**: `.InsertWhen` (new row), `.WriteWhen` (update: row as loaded *and* as saved, so a row cannot be moved out of scope), `.DeleteWhen`. Each defaults to the read predicate; evaluated in memory ([Write Predicates](https://docs.vidyano.com/v7/documentation/row-security/concepts#write-predicates)).
-- **Elevation**: `using (RowSecurity.Elevate("monthly settlement across all companies")) { ... }`. Code without a User (jobs, subscriptions, migrations, test seeds) has no Scope: it reads no policied rows (silently: a Raven.Migrations `Up()` "succeeds" doing nothing, see `/vidyano:data_migrations`) and every write is refused, even `InsertWhen(true)`, unless it elevates. `security.md` lists the call sites `Vidyano.SourceGenerators` finds at compile time and those declared with `b.Elevation<TCaller>("reason")` (declare a worker or job's elevation: startup never reaches it), never those that merely ran ([Elevation](https://docs.vidyano.com/v7/documentation/row-security/concepts#elevation)).
+- **Elevation**: `using (RowSecurity.Elevate("monthly settlement across all companies")) { ... }`. Code without a User (jobs, subscriptions, migrations, test seeds) has no Scope: it reads no policied rows (silently: a Raven.Migrations `Up()` "succeeds" doing nothing, see `/vidyano:data_migrations`) and every write is refused, even `InsertWhen(true)`, unless it elevates. `security.md` lists the call sites `Vidyano.SourceGenerators` finds at compile time and those declared with `b.Elevation<TCaller>("reason")` (declare a worker or job's elevation: startup never reaches it), never those that merely ran ([Elevation](https://docs.vidyano.com/v7/documentation/row-security/concepts#elevation)). Pick the narrowest:
+  - `RowSecurity.WithScope(new CompanyScope(false, ["B"]), "webhook acts for the paying company")`: a webhook or per-tenant job sees exactly that Scope (reads and writes); ByRight/SystemOnly stay closed ([Scoped run](https://docs.vidyano.com/v7/documentation/row-security/concepts#scoped-run)).
+  - `RowSecurity.Elevate("backfills Status on every invoice", [typeof(Invoice)])`: lifts only those types (an interface covers its implementers); everything else stays guarded ([Narrowed elevation](https://docs.vidyano.com/v7/documentation/row-security/concepts#narrowed-elevation)).
+  - A dedicated service User (`svc-payments`, its own group and rights, `Manager.CreateForUser`) when the work must respect User Rights ([Dedicated service users](https://docs.vidyano.com/v7/documentation/row-security/concepts#dedicated-service-users)).
+  - Full `Elevate("reason")` only for migrations and maintenance that truly cross every type.
 - **Views**: a view/index row reading a source with another policy needs `Anchor` or `Denormalises<TView, TSource>(reason)`; what a view reads is derived from the index definition or the SQL catalog at startup ([Views and Denormalises](https://docs.vidyano.com/v7/documentation/row-security/concepts#views-and-denormalises)).
 - **Relations**: `References<TRow, TTarget>(r => r.TargetIds)`: an id written on insert/update must be a row the User can see ([Relations](https://docs.vidyano.com/v7/documentation/row-security/concepts#relations)).
 - **Policy branches**: `.Branch("Supplier", (x, s) => ...).ForQueries("Orders_Supplier")` (`.ForLoads()` for loads by ObjectId) when one type has several audiences ([Policy branches](https://docs.vidyano.com/v7/documentation/row-security/concepts#policy-branches)).
@@ -100,7 +105,7 @@ Recipes (owner only, company hierarchy, website-dependent scope, User Rights onl
 ### What the framework does for you
 
 - A load by ObjectId of a hidden row answers exactly like a missing one; a reference to a hidden row shows its key only.
-- RavenDB: every load, include, query and stream is guarded; by-query operations, bulk insert, raw puts and patches of policied rows are refused outside `Elevate` (a `Patch` by id of an `Unrestricted`/`ByRight` row without relations is checked as an update). `Query<T>()` on the context, so every context property (`Topics => Query<Topic>()`), returns only visible rows; `Session.Query<T>()` does not: it throws on the first hidden row and a scalar `Select(t => t.Id)` skips the guard, so read raw sessions inside `Elevate` or through `RowSecurity.Filter`. Policies test row members, not the row (`(x, s) => IsMine(x, s)` turns off the visible-columns query optimisation).
+- RavenDB: every load, include, query and stream is guarded; `PatchByQueryOperation`/`DeleteByQueryOperation` are decided by the collection after `from` (Unrestricted runs, ByRight needs the Read right; policied, SystemOnly, index, `@all_docs` refused outside `Elevate`), bulk insert checks each document as an insert, raw puts and patches of policied rows are refused outside `Elevate` (a `Patch` by id of an `Unrestricted`/`ByRight` row without relations is checked as an update). `Query<T>()` on the context, so every context property (`Topics => Query<Topic>()`), returns only visible rows; `Session.Query<T>()` does not: it throws on the first hidden row and a scalar `Select(t => t.Id)` skips the guard, so read raw sessions inside `Elevate` or through `RowSecurity.Filter`. Policies test row members, not the row (`(x, s) => IsMine(x, s)` turns off the visible-columns query optimisation).
 - An overridden `GetEntity` that loads a hidden row answers like a missing one, and `Delete` skips it. EF Core: a `RowPolicy` query filter, a materialisation guard, and `ExecuteUpdate`/`ExecuteDelete`/`ExecuteSql*` refused outside `Elevate`.
 - A failed check reaches `Advanced.OnSecurityViolation` for logging or alerting.
 
@@ -134,7 +139,7 @@ A startup failure names the types and what is missing: [startup errors](https://
 - [ ] Shape implemented by the entity and its `V*`/index rows; child and view rows anchored, or `Denormalises` declared.
 - [ ] Every other type declared `Unrestricted`/`ByRight`/`SystemOnly` with a real reason; no undeclared types (or a ratchet in Audit mode).
 - [ ] Write predicates where write differs from read; `References` for ids the client can write.
-- [ ] Jobs, workers, migrations and test seeds wrapped in `RowSecurity.Elevate("reason")`; without `Vidyano.SourceGenerators` listing them, each declared with `b.Elevation<TCaller>("reason")`.
+- [ ] Jobs, workers, migrations and test seeds wrapped in the narrowest of `RowSecurity.WithScope(scope, "reason")`, `RowSecurity.Elevate("reason", [typeof(T)])` or `RowSecurity.Elevate("reason")`; without `Vidyano.SourceGenerators` listing them, each declared with `b.Elevation<TCaller>("reason")`.
 - [ ] Bookkeeping a User's save queues (temporary documents, outbox rows) declared `InsertOnly`, not `SystemOnly`.
 - [ ] No security `Where`/`GetEntity`/`ApplyDataSecurity` overrides left after migrating.
 - [ ] `security/` committed; `RolesSummary.Verify` and the canary in the test suite.

@@ -84,7 +84,7 @@ public override void Up()
 }
 ```
 
-- `PatchByQueryOperation`, `DeleteByQueryOperation` and bulk insert are refused outside `Elevate`, so those fail loudly instead.
+- `PatchByQueryOperation`/`DeleteByQueryOperation` on a policied collection are refused outside `Elevate`, so those fail loudly instead; elevate only that type with `RowSecurity.Elevate("migration: ...", [typeof(Order)])`. Bulk insert checks each document as an insert.
 - The reason must be a constant; `Vidyano.SourceGenerators` lists the call site in `security.md` (or declare it with `b.Elevation<M_202406091430_SeedOrderStatuses>("reason")`).
 - See `/vidyano:row_security` and [Elevation](https://docs.vidyano.com/v7/documentation/row-security/concepts#elevation).
 
