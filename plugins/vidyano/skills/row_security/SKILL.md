@@ -24,7 +24,7 @@ A `Where` override still belongs on v7 for what is *not* security (hide archived
 
 ## v7: declare a Row Policy
 
-A [Row Policy](https://docs.vidyano.com/v7/documentation/row-security/concepts#row-policy) is a **Security Shape** (an interface with only the fields the test reads), a **Scope** (what the current User may reach, resolved once per request) and a trivial predicate of one against the other. The complexity lives in the scope resolver, so the predicate stays translatable to the database.
+A [Row Policy](https://docs.vidyano.com/v7/documentation/row-security/concepts#row-policy) is a **Security Shape** (an interface with only the fields the test reads), a **Scope** (what the current User may reach, resolved once per request, or per `Manager.CreateForUser` session outside one) and a trivial predicate of one against the other. The complexity lives in the scope resolver, so the predicate stays translatable to the database.
 
 ```csharp
 // Security Shapes: implemented by the entity AND by every view/index row type that lists it.
@@ -77,9 +77,9 @@ Enforce mode fails startup, naming every offender, when a row type (context elem
 | Declaration | When | Concept |
 |---|---|---|
 | `Policy<TShape, TScope>` (shape on the type) | rows differ per User | [Row Policy](https://docs.vidyano.com/v7/documentation/row-security/concepts#row-policy) |
-| `Anchor<TRow, TSource>(r => r.SourceId)` / `AnchorAny<TRow>(reason, a => a.On<A>(..).On<B>(..))` | a child, view or combined-key row is visible when the row it points at is (anchors AND; `AnchorAny` ORs) | [Anchor and AnchorAny](https://docs.vidyano.com/v7/documentation/row-security/concepts#anchor-and-anchorany) |
+| `Anchor<TRow, TSource>(r => r.SourceId)` / `AnchorAny<TRow>(reason, a => a.On<A>(..).On<B>(..))` | a child, view or combined-key row is visible when the row it points at is (anchors AND; `AnchorAny` ORs). The source is checked with its own policies: to show rows of sources the User may not see (an admin sees feedback on hidden topics of their companies), collect the source ids in the scope resolver and use a `Policy` with `s.Ids.Contains(r.SourceId)` instead | [Anchor and AnchorAny](https://docs.vidyano.com/v7/documentation/row-security/concepts#anchor-and-anchorany) |
 | `ByRight<T>(reason)` | no row test; the `Read` right on the persistent object of that name decides | [ByRight](https://docs.vidyano.com/v7/documentation/row-security/concepts#byright) |
-| `Unrestricted<T>(reason)` | the same rows for everyone (reference data) | [Unrestricted](https://docs.vidyano.com/v7/documentation/row-security/concepts#unrestricted) |
+| `Unrestricted<T>(reason)` | the same rows for everyone (reference data). An interface `T` declares every implementer: one `b.Unrestricted<IUnrestrictedLookupValue>("lookup values")` over an opt-in marker instead of a line per lookup type (not a shared base class: a class matches that type only) | [Unrestricted](https://docs.vidyano.com/v7/documentation/row-security/concepts#unrestricted) |
 | `SystemOnly<T>(reason)` | never a User; jobs and resolvers inside `Elevate` | [SystemOnly](https://docs.vidyano.com/v7/documentation/row-security/concepts#systemonly) |
 | `InsertOnly<T>(reason)` | SystemOnly, but any request may insert: a queue a User's save fills (a document to convert, a mail to send) and a job works off inside `Elevate`. A SystemOnly type refuses that insert at run time | [InsertOnly](https://docs.vidyano.com/v7/documentation/row-security/concepts#insertonly) |
 
@@ -116,8 +116,9 @@ So a raw `Session.Load` in a custom action is guarded, and a hand-written `GetEn
 1. **Commit `security.md`.** With row security on, development writes it under `App_Data` as a `security/` folder (`index.md`, one file per policy, `unrestricted.md`); `Vidyano:RolesSummaryFileName` defaults to `security.md` then (Vidyano 7.0.20261201.6908 and older: set it). Every declaration, write predicate, anchor, branch and elevation shows up as a diff, and so do rights granted to a single User such as a website's DefaultUser (the public surface) ([security.md](https://docs.vidyano.com/v7/documentation/row-security/verification#securitymd)).
 2. **Verify it in a test** on the started application: `RolesSummary.Verify(Path.Combine(appData, "security.md"))` fails when the committed files are stale; `RolesSummary.Regenerate(path)` rewrites them (a "fix it" switch on the same test).
 3. **Seed test data inside `Elevate`**: a fixture writing through `DocumentStore.OpenSession()` / a DbContext has no User and is refused otherwise ([seeding test data](https://docs.vidyano.com/v7/documentation/row-security/verification#seeding-test-data)).
-4. **Ratchet while in Audit mode**: `Assert.True(RowSecurity.UndeclaredTypes.Count <= 42)`, lowered by hand as types get declared; switch to `Enforce` at zero ([the ratchet](https://docs.vidyano.com/v7/documentation/row-security/verification#the-ratchet)).
-5. **Run the canary**: `RowSecurityCanary` sends a hidden row's id through load, Query, `SelectedItems`, lookups, detail queries, instant search and Custom Action parents, and checks each answers like a missing id while an in-scope row stays visible ([the canary test](https://docs.vidyano.com/v7/documentation/row-security/verification#the-canary-test)):
+4. **Unit-test a policy** without a host: `new RowPolicyEvaluator(new AppRowSecurity()).CanRead(row, scope)` (and `CanInsert`/`CanUpdate`/`CanDelete`) evaluates the policies in memory as the guard does; anchors need the canary ([unit-testing a policy](https://docs.vidyano.com/v7/documentation/row-security/verification#unit-testing-a-policy)).
+5. **Ratchet while in Audit mode**: `Assert.True(RowSecurity.UndeclaredTypes.Count <= 42)`, lowered by hand as types get declared; switch to `Enforce` at zero ([the ratchet](https://docs.vidyano.com/v7/documentation/row-security/verification#the-ratchet)).
+6. **Run the canary**: `RowSecurityCanary` sends a hidden row's id through load, Query, `SelectedItems`, lookups, detail queries, instant search and Custom Action parents, and checks each answers like a missing id while an in-scope row stays visible ([the canary test](https://docs.vidyano.com/v7/documentation/row-security/verification#the-canary-test)):
 
 ```csharp
 // scoped: a seeded test User whose Scope excludes at least one row; privileged: one that sees it.

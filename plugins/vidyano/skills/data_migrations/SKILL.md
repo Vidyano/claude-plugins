@@ -73,19 +73,20 @@ public class M_202406091430_SeedOrderStatuses : Migration
 
 ## Row security (Vidyano v7)
 
-With `AddVidyanoRowSecurity` on, a migration runs without a **User**, so it has no Scope: **every read of a policied type returns no rows and every write is refused, unless the migration elevates**. The read side is silent: a `session.Query<T>()` loop finds nothing, the migration "succeeds", and the runner records it as done (the first such read per Scope only logs a trace warning). Wrap the whole `Up()`:
+With `AddVidyanoRowSecurity` on, a migration runs without a **User**, so it has no Scope: **every read of a policied type returns no rows and every write is refused, unless the migration elevates**. The read side is silent: a `session.Query<T>()` loop finds nothing, the migration "succeeds", and the runner records it as done (the first such read per Scope only logs a trace warning). Elevate once, around the runner, so no new migration can forget it:
 
 ```csharp
-public override void Up()
-{
-    using var elevation = RowSecurity.Elevate("migration: seed order statuses");
-    using var session = DocumentStore.OpenSession();
-    // ...
-}
+app.UseVidyano(Environment, Configuration);
+
+// NOTE: Migrations rewrite data across every scope by nature; one elevation covers them all.
+using (RowSecurity.Elevate("data migrations rewrite every row"))
+    app.ApplicationServices.GetRequiredService<MigrationRunner>().Run();
 ```
 
+A per-migration `Elevate` inside `Up()` works too, but every new migration must remember it and a forgotten one only fails (or silently does nothing) in production. Run migrations from a test or tool the same way, inside one elevation.
+
 - `PatchByQueryOperation`/`DeleteByQueryOperation` on a policied collection are refused outside `Elevate`, so those fail loudly instead; elevate only that type with `RowSecurity.Elevate("migration: ...", [typeof(Order)])`. Bulk insert checks each document as an insert.
-- The reason must be a constant; `Vidyano.SourceGenerators` lists the call site in `security.md` (or declare it with `b.Elevation<M_202406091430_SeedOrderStatuses>("reason")`).
+- The reason must be a constant; `Vidyano.SourceGenerators` lists the call site in `security.md` (or declare it with `b.Elevation<Program>("reason")`, naming the class that runs the migrations).
 - See `/vidyano:row_security` and [Elevation](https://docs.vidyano.com/v7/documentation/row-security/concepts#elevation).
 
 ## Per-document work: seed and cleanup via a session
@@ -231,7 +232,7 @@ public class M_202406091500_BackfillOrderRegion : Migration
 - [ ] Bulk field work (backfill, normalize, recompute) → `PatchByQueryOperation` with an RQL `update {}` block + `.WaitForCompletion()`; backfill filter uses `where not exists(field)`.
 - [ ] Purge → `DeleteByQueryOperation` (+ `.WaitForCompletion()`) or `session.Delete(id)` for known ids.
 - [ ] `Down()` only for risky migrations, and it too uses `PatchByQueryOperation` — never a session-query loop.
-- [ ] With row security (v7): `Up()`/`Down()` run inside `RowSecurity.Elevate("migration: ...")`, or they read 0 rows and silently do nothing.
+- [ ] With row security (v7): `MigrationRunner.Run()` runs inside one `RowSecurity.Elevate("...")`, or migrations read 0 rows and silently do nothing.
 
 ## Verify
 
