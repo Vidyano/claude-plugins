@@ -100,7 +100,8 @@ Recipes (owner only, company hierarchy, website-dependent scope, User Rights onl
 ### What the framework does for you
 
 - A load by ObjectId of a hidden row answers exactly like a missing one; a reference to a hidden row shows its key only.
-- RavenDB: every load, include, query and stream is guarded; patches, by-query operations, bulk insert and raw puts are refused outside `Elevate`. EF Core: a `RowPolicy` query filter, a materialisation guard, and `ExecuteUpdate`/`ExecuteDelete`/`ExecuteSql*` refused outside `Elevate`.
+- RavenDB: every load, include, query and stream is guarded; by-query operations, bulk insert, raw puts and patches of policied rows are refused outside `Elevate` (a `Patch` by id of an `Unrestricted`/`ByRight` row without relations is checked as an update). `Query<T>()` on the context, so every context property (`Topics => Query<Topic>()`), returns only visible rows; `Session.Query<T>()` does not: it throws on the first hidden row and a scalar `Select(t => t.Id)` skips the guard, so read raw sessions inside `Elevate` or through `RowSecurity.Filter`. Policies test row members, not the row (`(x, s) => IsMine(x, s)` turns off the visible-columns query optimisation).
+- An overridden `GetEntity` that loads a hidden row answers like a missing one, and `Delete` skips it. EF Core: a `RowPolicy` query filter, a materialisation guard, and `ExecuteUpdate`/`ExecuteDelete`/`ExecuteSql*` refused outside `Elevate`.
 - A failed check reaches `Advanced.OnSecurityViolation` for logging or alerting.
 
 So a raw `Session.Load` in a custom action is guarded, and a hand-written `GetEntity` check is redundant. The analyzers VIDYANO5191 (raw load of a client-supplied id), VIDYANO5192 (raw SQL or stream outside `Elevate`) and VIDYANO5193 (`GetEntity` override without an anchor) point at code worth a second look ([analyzer warnings](https://docs.vidyano.com/v7/documentation/row-security/analyzer-warnings)).
@@ -120,7 +121,7 @@ var report = await new RowSecurityCanary(scoped, privileged).RunAsync();
 report.ThrowIfFailed();
 ```
 
-`WithRows<T>(hiddenId, visibleId)` pins the rows; `SkipAction(name, reason)` opts an action out. A `Narrow`'s value object is probed under its owner: seed an owner the scoped User sees with one value object the Narrow hides and one it shows, or the case is `NotProbed`.
+`WithRows<T>(hiddenId, visibleId)` pins the rows; `OutOfScope<T>(reason)` declares a type the scoped User sees no row of (staff-only next to a parent's own); `SkipAction(name, reason)` opts an action out. A row listed but not openable for lack of a Read right is `NotProbed`, not failed. A `Narrow`'s value object is probed under its owner: seed an owner the scoped User sees with one value object the Narrow hides and one it shows, or the case is `NotProbed`.
 
 **Seed test data inside `RowSecurity.Elevate("test fixture seeds …")`**: a fixture writing straight to the store has no User, so every policy refuses it. A seed's elevation does not change `security.md` ([seeding test data](https://docs.vidyano.com/v7/documentation/row-security/verification#seeding-test-data)).
 
