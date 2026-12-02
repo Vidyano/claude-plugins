@@ -85,7 +85,7 @@ using (RowSecurity.Elevate("data migrations rewrite every row"))
 
 A per-migration `Elevate` inside `Up()` works too, but every new migration must remember it and a forgotten one only fails (or silently does nothing) in production. Run migrations from a test or tool the same way, inside one elevation.
 
-- `PatchByQueryOperation`/`DeleteByQueryOperation` on a policied collection are refused outside `Elevate`, so those fail loudly instead; elevate only that type with `RowSecurity.Elevate("migration: ...", [typeof(Order)])`. Bulk insert checks each document as an insert.
+- `PatchByQueryOperation`/`DeleteByQueryOperation` on a policied collection are refused outside `Elevate`, so those fail loudly instead; elevate only that type with `RowSecurity.Elevate("migration: ...", [typeof(Order)])`. Bulk insert checks each document as an insert (an existing id as an update). A patch script that calls `load()`/`put()` or an RQL `load`/`declare` is refused outside `Elevate`, even on an Unrestricted collection.
 - The reason must be a constant; `Vidyano.SourceGenerators` lists the call site in `security.md` (or declare it with `b.Elevation<Program>("reason")`, naming the class that runs the migrations).
 - See `/vidyano:row_security` and [Elevation](https://docs.vidyano.com/v7/documentation/row-security/concepts#elevation).
 
