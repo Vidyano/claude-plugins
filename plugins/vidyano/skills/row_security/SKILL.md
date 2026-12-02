@@ -86,7 +86,7 @@ Value objects inherit their owner's declaration; `Narrow<TValueObject, TScope>` 
 ### The rest of the builder
 
 - **Write Predicates**: `.InsertWhen` (new row), `.WriteWhen` (update: row as loaded *and* as saved, so a row cannot be moved out of scope), `.DeleteWhen`. Each defaults to the read predicate; evaluated in memory ([Write Predicates](https://docs.vidyano.com/v7/documentation/row-security/concepts#write-predicates)).
-- **Elevation**: `using (RowSecurity.Elevate("monthly settlement across all companies")) { ... }`. Code without a User (jobs, subscriptions, migrations) sees no policied rows unless it elevates. Every call site is listed in `security.md` ([Elevation](https://docs.vidyano.com/v7/documentation/row-security/concepts#elevation)).
+- **Elevation**: `using (RowSecurity.Elevate("monthly settlement across all companies")) { ... }`. Code without a User (jobs, subscriptions, migrations, test seeds) neither sees nor writes policied rows unless it elevates; no User means no Scope, so even `InsertWhen(true)` refuses. `security.md` lists the call sites `Vidyano.SourceGenerators` finds at compile time and those declared with `b.Elevation<TCaller>("reason")` (declare a worker or job's elevation: startup never reaches it), never those that merely ran ([Elevation](https://docs.vidyano.com/v7/documentation/row-security/concepts#elevation)).
 - **Views**: a view/index row reading a source with another policy needs `Anchor` or `Denormalises<TView, TSource>(reason)`; what a view reads is derived from the index definition or the SQL catalog at startup ([Views and Denormalises](https://docs.vidyano.com/v7/documentation/row-security/concepts#views-and-denormalises)).
 - **Relations**: `References<TRow, TTarget>(r => r.TargetIds)`: an id written on insert/update must be a row the User can see ([Relations](https://docs.vidyano.com/v7/documentation/row-security/concepts#relations)).
 - **Policy branches**: `.Branch("Supplier", (x, s) => ...).ForQueries("Orders_Supplier")` (`.ForLoads()` for loads by ObjectId) when one type has several audiences ([Policy branches](https://docs.vidyano.com/v7/documentation/row-security/concepts#policy-branches)).
@@ -118,7 +118,9 @@ var report = await new RowSecurityCanary(scoped, privileged).RunAsync();
 report.ThrowIfFailed();
 ```
 
-`WithRows<T>(hiddenId, visibleId)` pins the rows; `SkipAction(name, reason)` opts an action out.
+`WithRows<T>(hiddenId, visibleId)` pins the rows; `SkipAction(name, reason)` opts an action out. A `Narrow`'s value object is probed under its owner: seed an owner the scoped User sees with one value object the Narrow hides and one it shows, or the case is `NotProbed`.
+
+**Seed test data inside `RowSecurity.Elevate("test fixture seeds …")`**: a fixture writing straight to the store has no User, so every policy refuses it. A seed's elevation does not change `security.md` ([seeding test data](https://docs.vidyano.com/v7/documentation/row-security/verification#seeding-test-data)).
 
 A startup failure names the types and what is missing: [startup errors](https://docs.vidyano.com/v7/documentation/row-security/startup-errors).
 
@@ -129,7 +131,7 @@ A startup failure names the types and what is missing: [startup errors](https://
 - [ ] Shape implemented by the entity and its `V*`/index rows; child and view rows anchored, or `Denormalises` declared.
 - [ ] Every other type declared `Unrestricted`/`ByRight`/`SystemOnly` with a real reason; no undeclared types (or a ratchet in Audit mode).
 - [ ] Write predicates where write differs from read; `References` for ids the client can write.
-- [ ] Jobs and system code wrapped in `RowSecurity.Elevate("reason")`.
+- [ ] Jobs, workers and test seeds wrapped in `RowSecurity.Elevate("reason")`; without `Vidyano.SourceGenerators` listing them, each declared with `b.Elevation<TCaller>("reason")`.
 - [ ] No security `Where`/`GetEntity`/`ApplyDataSecurity` overrides left after migrating.
 - [ ] `security/` committed; `RolesSummary.Verify` and the canary in the test suite.
 
