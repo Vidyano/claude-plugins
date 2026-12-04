@@ -138,7 +138,7 @@ A startup failure names the types and what is missing: [startup errors](https://
 - [ ] One `IRowSecurityProvider`, registered with `AddVidyanoRowSecurity<T>()`.
 - [ ] Each scope resolver returns `null` (deny) when the User has no scope; privileged roles widen the Scope, never a bypass in code.
 - [ ] Shape implemented by the entity and its `V*`/index rows; child and view rows anchored, or `Denormalises` declared.
-- [ ] Every other type declared `Unrestricted`/`ByRight`/`SystemOnly` with a real reason; no undeclared types (or a ratchet in Audit mode).
+- [ ] Every other type declared `Unrestricted`/`ByRight`/`SystemOnly` with a real reason; no undeclared types (or a ratchet in Audit mode). That includes the result types of custom queries built in memory (`MatrixResult`, an overview DTO): undeclared, Enforce returns them empty. After 7.0.20261203.6954 startup names them; on older releases an empty grid is the only sign.
 - [ ] Write predicates where write differs from read; `References` for ids the client can write.
 - [ ] Jobs, workers, migrations and test seeds wrapped in the narrowest of `RowSecurity.WithScope(scope, "reason")`, `RowSecurity.Elevate("reason", [typeof(T)])` or `RowSecurity.Elevate("reason")`; without `Vidyano.SourceGenerators` listing them, each declared with `b.Elevation<TCaller>("reason")`.
 - [ ] Bookkeeping a User's save queues (temporary documents, outbox rows) declared `InsertOnly`, not `SystemOnly`.
