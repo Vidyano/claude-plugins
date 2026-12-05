@@ -78,7 +78,6 @@ With `AddVidyanoRowSecurity` on, a migration runs without a **User**, so it has 
 ```csharp
 app.UseVidyano(Environment, Configuration);
 
-// NOTE: Migrations rewrite data across every scope by nature; one elevation covers them all.
 using (RowSecurity.Elevate("data migrations rewrite every row"))
     app.ApplicationServices.GetRequiredService<MigrationRunner>().Run();
 ```
