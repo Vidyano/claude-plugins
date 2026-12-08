@@ -1,6 +1,6 @@
 # Row security on Vidyano v6: hand-written filters
 
-Vidyano v6 has no Row Policy. Row security is three overrides on every scoped entity's `PersistentObjectActions<TContext, TEntity, TQueryEntity>`, and a forgotten override is a silent leak. On v7 declare a Row Policy instead (`SKILL.md`); to move an existing app over, see <https://docs.vidyano.com/v7/documentation/row-security/migration>.
+Vidyano v6 has no Row Policy. Row security is three overrides on every scoped entity's `PersistentObjectActions<TContext, TEntity, TQueryEntity>`, and a forgotten override is a silent leak. On v7 declare a Row Policy instead (`SKILL.md`); to move an existing app over, see <https://docs.vidyano.com/v7/security/row-security/migration>.
 
 ## The three read-path hooks
 
