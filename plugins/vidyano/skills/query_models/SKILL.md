@@ -179,3 +179,4 @@ Occasionally you *want* the read row to open as-is — a pure report with nothin
 
 - `/vidyano:map_reduce_indexes` — the hand-written aggregating indexes behind a roll-up grid.
 - `/vidyano:lifecycle_hooks` — the hooks that fire when the rerouted editable aggregate opens and saves.
+- `/vidyano:row_security` — with v7 row security on, the `V*` either carries its source's Security Shape fields or is declared `b.Projection<VOrder, Order>()` (read-only; the source's policy carries over).

@@ -251,3 +251,4 @@ public class Orders_CountByStatus : AbstractIndexCreationTask<Order, Orders_Coun
 ## Related skills
 
 - `/vidyano:query_models` — binding the `V*` result to a grid and rerouting to the editable aggregate; the base projection index and `[GenerateIndex]`.
+- `/vidyano:row_security` — with v7 row security on, every aggregate row type needs a declaration: `b.Collection<TRow>("Output")` for an `OutputReduceToCollection` (its references collection follows it), `ProjectsSystemOnly<TView, TSource>(reason)` for totals over a SystemOnly source.

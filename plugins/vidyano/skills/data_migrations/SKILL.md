@@ -78,7 +78,6 @@ With `AddVidyanoRowSecurity` on, a migration runs without a **User**, so it has 
 ```csharp
 app.UseVidyano(Environment, Configuration);
 
-// NOTE: Migrations rewrite data across every scope by nature; one elevation covers them all.
 using (RowSecurity.Elevate("data migrations rewrite every row"))
     app.ApplicationServices.GetRequiredService<MigrationRunner>().Run();
 ```
@@ -87,7 +86,7 @@ A per-migration `Elevate` inside `Up()` works too, but every new migration must 
 
 - `PatchByQueryOperation`/`DeleteByQueryOperation` on a policied collection are refused outside `Elevate`, so those fail loudly instead; elevate only that type with `RowSecurity.Elevate("migration: ...", [typeof(Order)])`. Bulk insert checks each document as an insert (an existing id as an update). Outside `Elevate` a patch script may only assign fields, even on an Unrestricted collection: a call (`load()`, `forEach`, `new Date()`), an `if (`, a comment or a regex is refused, and so is an RQL `load`/`declare`/`include`.
 - The reason must be a constant; `Vidyano.SourceGenerators` lists the call site in `security.md` (or declare it with `b.Elevation<Program>("reason")`, naming the class that runs the migrations).
-- See `/vidyano:row_security` and [Elevation](https://docs.vidyano.com/v7/documentation/row-security/concepts#elevation).
+- See `/vidyano:row_security` and [Elevation](https://docs.vidyano.com/v7/security/row-security/concepts#elevation).
 
 ## Per-document work: seed and cleanup via a session
 
